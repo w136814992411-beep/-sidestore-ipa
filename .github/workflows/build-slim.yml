@@ -1,0 +1,67 @@
+name: Build SideStore Slim
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 90
+
+    steps:
+      - name: 检出（覆盖层文件 + 本工作流）
+        uses: actions/checkout@v4
+
+      - name: 下载 SideStore 官方源码（cd260851 基线）并叠加简洁版改动
+        run: |
+          set -euo pipefail
+          curl -fL --retry 3 --retry-delay 5 -o /tmp/base.tar.gz https://codeload.github.com/SideStore/SideStore/tar.gz/cd260851
+          tar -xzf /tmp/base.tar.gz --strip-components=1 -C .
+          rsync -a slim-overlay/ ./
+          echo "=== 校验覆盖是否生效（应为 1）==="
+          grep -c "myApps" AltStore/TabBarController.swift
+
+      - name: 拉取两个依赖子模块（按 cd260851 钉住的提交）
+        run: |
+          set -euo pipefail
+          rm -rf Dependencies/minimuxer Dependencies/SideSign
+          git init -q Dependencies/minimuxer
+          git -C Dependencies/minimuxer remote add origin https://github.com/SideStore/minimuxer
+          git -C Dependencies/minimuxer fetch -q --depth 1 origin 12be70dc2627307a16bfd2dc7a009080d5bec909
+          git -C Dependencies/minimuxer checkout -q --detach FETCH_HEAD
+          git init -q Dependencies/SideSign
+          git -C Dependencies/SideSign remote add origin https://github.com/SideStore/SideSign
+          git -C Dependencies/SideSign fetch -q --depth 1 origin 752d1ef602aa792a432ffa1e71646dc1ecf7363c
+          git -C Dependencies/SideSign checkout -q --detach FETCH_HEAD
+          echo "minimuxer:"; ls Dependencies/minimuxer | head -5
+          echo "SideSign:"; ls Dependencies/SideSign | head -5
+
+      - name: 选择 Xcode 26.4.1
+        run: |
+          sudo xcode-select -s /Applications/Xcode_26.4.1.app
+          xcodebuild -version
+          xcodebuild -showsdks | grep -i iphoneos
+
+      - name: 安装 ldid
+        run: brew install ldid
+
+      - name: 编译 SideStore（简洁版）
+        run: |
+          set -o pipefail
+          make -B build 2>&1 | tail -n 150
+          make fakesign
+          make ipa
+          ls -lh SideStore.ipa
+
+      - name: 上传 SideStore IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: SideStore-slim-ipa
+          path: SideStore.ipa
+          if-no-files-found: error
+          retention-days: 30
